@@ -1,0 +1,26 @@
+{
+    "buildDefinition": {
+        "buildType": "https://slsa-framework.github.io/github-actions-buildtypes/workflow/v1",
+        "externalParameters": {
+            "repository": "REPLACE_REPO",
+            "ref": "REPLACE_REF"
+        },
+        "resolvedDependencies": [
+            {
+                "uri": "REPLACE_REPO",
+                "digest": {
+                    "gitCommit": "REPLACE_COMMIT"
+                }
+            }
+        ]
+    },
+    "runDetails": {
+        "builder": {
+            "id": "REPLACE_BUILDER_ID"
+        },
+        "metadata": {
+            "invocationId": "REPLACE_INVOCATION_ID",
+            "startedOn": "REPLACE_DATE"
+        }
+    }
+}

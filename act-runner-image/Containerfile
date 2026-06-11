@@ -1,0 +1,33 @@
+FROM registry.access.redhat.com/ubi10/podman:latest
+
+ARG  COSIGN_VERSION=v3.1.1
+ARG  CONFORMA_VERSION=v0.9.44
+ARG  NODEJS_VERSION=24
+
+ENV  _BUILDAH_STARTED_IN_USERNS="" \
+     BUILDAH_ISOLATION=chroot \
+     STORAGE_DRIVER=vfs
+
+# Install build tools
+RUN  dnf config-manager --add-repo https://cli.github.com/packages/rpm/gh-cli.repo -y && \
+     dnf install git buildah skopeo gh jq -y && \
+     dnf install nodejs$NODEJS_VERSION -y && \
+     ln -s /usr/bin/node-$NODEJS_VERSION /usr/bin/node && \
+     ln -s /usr/bin/node-$NODEJS_VERSION /usr/bin/npm && \
+     ln -s /usr/bin/node-$NODEJS_VERSION /usr/bin/npx && \
+
+# Install software supply chain security tools
+     curl -fsSL "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" -o /usr/local/bin/cosign && \
+     chmod 755 /usr/local/bin/cosign && \
+     curl -fsSL "https://github.com/conforma/cli/releases/download/${CONFORMA_VERSION}/ec_linux_amd64" -o /usr/local/bin/ec && \
+     chmod 755 /usr/local/bin/ec && \
+
+# Folder permissions to install Go tools and store OCI registry authentication
+     mkdir /opt/hostedtoolcache && chown 1000:1000 /opt/hostedtoolcache && \
+     mkdir -p /home/podman/.docker && chown 1000:1000 /home/podman/.docker && \
+
+# Apply latest security updates
+     dnf -y update-minimal --security --sec-severity=Important --sec-severity=Critical && \
+     dnf clean all
+
+USER 1000

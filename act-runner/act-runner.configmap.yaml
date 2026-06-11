@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: act-runner-config
+data:
+  config.yaml: |
+    log:
+      level: info
+
+    runner:
+      file: /data/.runner
+      insecure: true
+      labels:
+        - ubi:docker://quay.io/example-user/act-runner-image:latest
+
+    container:
+      privileged: true

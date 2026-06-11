@@ -1,0 +1,179 @@
+name: Build image with software supply chain security
+on:
+  push:
+    branches:
+      - main
+      - dev
+
+env:
+  REKOR_URL: 'https://rekor.example.com'
+  IMAGE_REGISTRY: 'quay.io'
+  IMAGE_NAME: 'quay.io/example-user/ubi10-image'
+  IMAGE_REGISTRY_USER: ${{ secrets.REGISTRY_USER }}
+  IMAGE_REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+  COSIGN_PUBLIC_KEY: ${{ secrets.COSIGN_PUBLIC_KEY }}
+  COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
+  COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
+
+jobs:
+  build:
+    name: Build and push image
+    runs-on: ubi
+    outputs:
+      digest: ${{ steps.push-to-registry.outputs.digest }}
+
+    steps:
+    - uses: actions/checkout@v6
+
+    - name: Build and tag image
+      uses: redhat-actions/buildah-build@v2
+      with:
+        tags: ${{ env.IMAGE_NAME }}:latest
+        containerfiles: |
+          ./Containerfile
+
+    - name: Push image to registry
+      id: push-to-registry
+      uses: redhat-actions/push-to-registry@v2
+      with:
+        tags: ${{ env.IMAGE_NAME }}:latest
+        username: ${{ env.IMAGE_REGISTRY_USER }}
+        password: ${{ env.IMAGE_REGISTRY_PASSWORD }}
+
+    - name: Print image push destination
+      run: |
+        echo "Image pushed to ${{ steps.push-to-registry.outputs.registry-paths }}"
+
+  sign-and-attest:
+    name: Sign and attest to pushed image
+    needs: build
+    runs-on: ubi
+
+    steps:
+    - uses: actions/checkout@v6
+
+    # https://slsa.dev/spec/v1.2/build-provenance
+    - name: Generate SLSA v1.2 provenance file
+      shell: bash {0}
+      id: generate-slsa-provenance
+      run: |
+        echo "Populate the following fields in SLSA provenance file:"
+        echo "  buildDefinition.externalParameters.repository: ${{ gitea.server_url }}/${{ gitea.repository }}"
+        echo "  buildDefinition.externalParameters.ref: refs/heads/${{ gitea.ref_name }}"
+        echo "  buildDefinition.resolvedDependencies.uri: git+${{ gitea.server_url }}/${{ gitea.repository }}@refs/heads/${{ gitea.ref_name }}"
+        echo "  buildDefinition.resolvedDependencies.digest.gitCommit: ${{ gitea.sha }}"
+        echo "  runDetails.builder.id: ${{ gitea.server_url }}/${{ gitea.repository }}/src/branch/${{ gitea.ref_name }}/.gitea/workflows/test-actions-workflow.yaml"
+        echo "  runDetails.metadata.invocationId: ${{ gitea.server_url }}/${{ gitea.repository }}/actions/runs/${{ gitea.run_id }}"
+        CURRENT_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+        echo "  runDetails.metadata.startedOn: $CURRENT_DATE"
+        awk -v date="$CURRENT_DATE" '{gsub(/REPLACE_DATE/, date)} 1' artifacts/slsa-provenance.json | \
+          awk '{gsub(/REPLACE_REPO/, "git+${{ gitea.server_url }}/${{ gitea.repository }}"); print}' | \
+          awk '{gsub(/REPLACE_REF/, "refs/heads/${{ gitea.ref_name }}"); print}' | \
+          awk '{gsub(/REPLACE_COMMIT/, "${{ gitea.sha }}"); print}' | \
+          awk '{gsub(/REPLACE_BUILDER_ID/, "${{ gitea.server_url }}/${{ gitea.repository }}/src/branch/${{ gitea.ref_name }}/.gitea/workflows/test-actions-workflow.yaml"); print}' | \
+          awk '{gsub(/REPLACE_INVOCATION_ID/, "${{ gitea.server_url }}/${{ gitea.repository }}/actions/runs/${{ gitea.run_id }}"); print}' | \
+          awk '{gsub(/REPLACE_DATE/, date); print}' > artifacts/slsa-provenance-generated.json
+
+    - name: Sign registry image with cosign
+      run: |
+        cosign sign --yes --use-signing-config=false --key env://COSIGN_PRIVATE_KEY --registry-username=${{ env.IMAGE_REGISTRY_USER }} --registry-password=${{ env.IMAGE_REGISTRY_PASSWORD }} --rekor-url=${{ env.REKOR_URL }} "${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"
+      env:
+        COSIGN_PRIVATE_KEY: ${{ env.COSIGN_PRIVATE_KEY }}
+        COSIGN_PASSWORD: ${{ env.COSIGN_PASSWORD }}
+
+    - name: Attest SLSA provenance with cosign
+      run: |
+        cosign attest --yes --use-signing-config=false --type slsaprovenance1 --predicate artifacts/slsa-provenance-generated.json --key env://COSIGN_PRIVATE_KEY --registry-username=${{ env.IMAGE_REGISTRY_USER }} --registry-password=${{ env.IMAGE_REGISTRY_PASSWORD }} --rekor-url=${{ env.REKOR_URL }} "${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"
+      env:
+        COSIGN_PRIVATE_KEY: ${{ env.COSIGN_PRIVATE_KEY }}
+        COSIGN_PASSWORD: ${{ env.COSIGN_PASSWORD }}
+
+    - name: Generate SBOM with Syft
+      uses: anchore/sbom-action@v0
+      id: generate-sbom
+      with:
+        image: ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}
+        registry-username: ${{ env.IMAGE_REGISTRY_USER }}
+        registry-password: ${{ env.IMAGE_REGISTRY_PASSWORD }}
+        format: cyclonedx-json
+        artifact-name: image-sbom
+        upload-artifact: false
+        output-file: artifacts/sbom.cdx.json
+
+    - name: Attest SBOM with cosign
+      run: |
+        cosign attest --yes --use-signing-config=false --type cyclonedx --predicate artifacts/sbom.cdx.json --key env://COSIGN_PRIVATE_KEY --registry-username=${{ env.IMAGE_REGISTRY_USER }} --registry-password=${{ env.IMAGE_REGISTRY_PASSWORD }} --rekor-url=${{ env.REKOR_URL }} "${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"
+      env:
+        COSIGN_PRIVATE_KEY: ${{ env.COSIGN_PRIVATE_KEY }}
+        COSIGN_PASSWORD: ${{ env.COSIGN_PASSWORD }}
+
+  verify:
+    name: Verify software supply chain
+    needs: [build, sign-and-attest]
+    runs-on: ubi
+
+    steps:
+    - uses: actions/checkout@v6
+
+    # ec pulls the image via the OCI keychain (CONTAINER_AUTH_FILE / DOCKER_CONFIG), not cosign registry flags
+    - name: Ensure registry auth file directory
+      run: |
+        mkdir -p "$HOME/.docker"
+
+    - name: Log in to registry (auth for ec cli)
+      uses: redhat-actions/podman-login@v1
+      with:
+        registry: ${{ env.IMAGE_REGISTRY }}
+        username: ${{ env.IMAGE_REGISTRY_USER }}
+        password: ${{ env.IMAGE_REGISTRY_PASSWORD }}
+        auth_file_path: artifacts/config.json
+
+    - name: Display image signatures and attestations
+      run: |
+        cosign tree --registry-username=${{ env.IMAGE_REGISTRY_USER }} --registry-password=${{ env.IMAGE_REGISTRY_PASSWORD }} "${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"
+
+    - name: Generate ApplicationSnapshot file
+      shell: bash {0}
+      id: generate-app-snapshot
+      run: |
+        echo "Populate the following fields in ApplicationSnapshot file:"
+        echo "  components.containerImage: ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"
+        echo "  components.source.git.url: ${{ gitea.server_url }}/${{ gitea.repository }}"
+        echo "  components.source.git.revision: ${{ gitea.sha }}"
+        awk '{gsub(/REPLACE_IMAGE/, "${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }}"); print}' artifacts/app-snapshot.json | \
+          awk '{gsub(/REPLACE_REPO/, "${{ gitea.server_url }}/${{ gitea.repository }}"); print}' | \
+          awk '{gsub(/REPLACE_COMMIT/, "${{ gitea.sha }}"); print}' > artifacts/app-snapshot-generated.json
+
+    - name: Validate image signature and attestations against Conforma policy
+      env:
+        CONTAINER_AUTH_FILE: artifacts/config.json
+        DOCKER_CONFIG: artifacts
+      run: |
+        set -euo pipefail
+        curl -k ${{ env.REKOR_URL }}/api/v1/log/publicKey -o "${PWD}/artifacts/rekor.pub"
+        export SIGSTORE_REKOR_PUBLIC_KEY="${PWD}/artifacts/rekor.pub"
+
+        # Cosign v3 + sigstore-go can panic (nil RekorLogs) when ec verifies new-format bundles
+        # against a custom Rekor; --ignore-rekor skips transparency-log inclusion only. Signature
+        # and attestation checks against --public-key and policy still run. Use cosign verify for
+        # explicit Rekor checks if you need them in CI.
+        ec validate image --images artifacts/app-snapshot-generated.json \
+          --policy artifacts/conforma-policy.json \
+          --rekor-url '${{ env.REKOR_URL }}' \
+          --public-key '${{ env.COSIGN_PUBLIC_KEY }}' \
+          --timeout 15m0s \
+          --ignore-rekor
+
+    - name: Commands for end user verification
+      run: |
+        echo "## Use private Sigstore trusted root file"
+        echo "curl -k ${{ env.REKOR_URL }}/api/v1/log/publicKey -o rekor.pub"
+        echo "export SIGSTORE_REKOR_PUBLIC_KEY=rekor.pub"
+        echo "cosign trusted-root create --rekor="url=${{ env.REKOR_URL }},public-key=rekor.pub,start-time=2026-01-01T00:00:00Z" --out trusted-root.json"
+        echo ""
+        echo "## Verify signature:"
+        echo "cosign verify --key cosign.pub ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }} --new-bundle-format=true --trusted-root=trusted-root.json | jq"
+        echo "## Verify SLSA provenance attestation:"
+        echo "cosign verify-attestation --type slsaprovenance1 --key cosign.pub ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }} --new-bundle-format=true --trusted-root=trusted-root.json | jq"
+        echo "## Retrieve SBOM from attestation:"
+        echo "cosign verify-attestation --type cyclonedx --key cosign.pub ${{ env.IMAGE_NAME }}@${{ needs.build.outputs.digest }} --new-bundle-format=true --trusted-root=trusted-root.json | jq -r '.payload' | base64 -d | jq .predicate"

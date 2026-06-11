@@ -1,0 +1,50 @@
+initContainersScriptsVolumeMountPath: "/usr/sbin"
+
+global:
+  compatibility:
+    openshift:
+      adaptSecurityContext: force
+
+openshift:
+  enabled: true
+
+route:
+  enabled: true
+  tls:
+    termination: edge
+
+image:
+  rootless: true
+
+persistence:
+  enabled: true
+
+gitea:
+  config:
+    indexer:
+      ISSUE_INDEXER_TYPE: bleve
+      REPO_INDEXER_ENABLED: true
+    migrations:
+      ALLOWED_DOMAINS: github.com, api.github.com
+
+valkey-cluster:
+  enabled: false
+valkey:
+  enabled: true
+  # Use legacy bitnami image until Gitea community finds better solution
+  # https://gitea.com/gitea/helm-gitea/issues/903
+  image:
+    repository: bitnamilegacy/valkey
+    tag: 8.1.3-debian-12-r3
+  primary:
+    persistence:
+      enabled: true
+      size: 1Gi
+
+postgresql-ha:
+  enabled: false
+postgresql:
+  enabled: true
+  image:
+    repository: bitnamilegacy/postgresql
+    tag: 17.6.0-debian-12-r4

@@ -1,0 +1,13 @@
+{
+  "components": [
+    {
+      "containerImage": "REPLACE_IMAGE",
+      "source": {
+        "git": {
+          "url": "REPLACE_REPO",
+          "revision": "REPLACE_COMMIT"
+        }
+      }
+    }
+  ]
+}

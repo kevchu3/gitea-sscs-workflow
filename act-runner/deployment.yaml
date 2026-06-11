@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app: act-runner
+  name: act-runner
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: act-runner
+  template:
+    metadata:
+      labels:
+        app: act-runner
+    spec:
+      serviceAccountName: act-runner
+      volumes:
+        - name: runner-data
+          persistentVolumeClaim:
+            claimName: act-runner-volume
+        - name: runner-config
+          configMap:
+            name: act-runner-config
+      containers:
+        - name: runner
+          image: docker.io/gitea/act_runner:0.3.0-dind-rootless
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: GITEA_INSTANCE_URL
+              value: http://gitea-http.gitea.svc.cluster.local:3000
+            - name: GITEA_RUNNER_REGISTRATION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: act-runner-registration
+                  key: token
+            - name: GITEA_RUNNER_NAME
+              value: openshift-act-runner
+            - name: CONFIG_FILE
+              value: /config/config.yaml
+            - name: DOCKER_HOST
+              value: tcp://localhost:2376
+            - name: DOCKER_CERT_PATH
+              value: /certs/client
+            - name: DOCKER_TLS_VERIFY
+              value: "1"
+          resources:
+            requests:
+              memory: 50Mi
+              cpu: 20m
+            limits:
+              memory: 4Gi
+              cpu: "2"
+          securityContext:
+            privileged: true
+          volumeMounts:
+            - name: runner-data
+              mountPath: /data
+            - name: runner-config
+              mountPath: /config

@@ -1,0 +1,26 @@
+{
+  "name": "Custom SLSA3",
+  "description": "Rules specifically related to levels 1, 2 & 3 of SLSA v0.1, plus a set of basic checks that are expected to pass for all Konflux builds. Excluded custom rules for Tekton pipelines, CVE scanner, and application snapshots. Source: https://github.com/conforma/config/blob/main/slsa3/policy.yaml",
+  "sources": [
+    {
+      "name": "Default",
+      "policy": [
+        "github.com/conforma/policy//policy/lib",
+        "github.com/conforma/policy//policy/release"
+      ],
+      "data": [
+        "github.com/release-engineering/rhtap-ec-policy//data",
+        "oci::quay.io/konflux-ci/tekton-catalog/data-acceptable-bundles:latest",
+        "oci::quay.io/konflux-ci/konflux-vanguard/data-acceptable-bundles:latest",
+        "oci::quay.io/konflux-ci/integration-service-catalog/data-acceptable-bundles:latest"
+      ],
+      "config": {
+        "include": ["@minimal", "@slsa3"],
+        "exclude": [
+          "attestation_type.pipelinerun_attestation_found",
+          "cve.cve_results_found"
+        ]
+      }
+    }
+  ]
+}
